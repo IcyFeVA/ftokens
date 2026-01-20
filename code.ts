@@ -1,37 +1,264 @@
-// This plugin will open a window to prompt the user to enter a number, and
-// it will then create that many rectangles on the screen.
+// Show the UI
+figma.showUI(__html__, { width: 400, height: 500 });
 
-// This file holds the main code for plugins. Code in this file has access to
-// the *figma document* via the figma global object.
-// You can access browser APIs in the <script> tag inside "ui.html" which has a
-// full browser environment (See https://www.figma.com/plugin-docs/how-plugins-run).
+// --- Types ---
+interface LocalVariableValue {
+  r: number;
+  g: number;
+  b: number;
+  a?: number;
+}
 
-// This shows the HTML page in "ui.html".
-figma.showUI(__html__);
+// --- Helpers ---
 
-// Calls to "parent.postMessage" from within the HTML page will trigger this
-// callback. The callback will be passed the "pluginMessage" property of the
-// posted message.
-figma.ui.onmessage =  (msg: {type: string, count: number}) => {
-  // One way of distinguishing between different types of messages sent from
-  // your HTML page is to use an object with a "type" property like this.
-  if (msg.type === 'create-shapes') {
-    // This plugin creates rectangles on the screen.
-    const numberOfRectangles = msg.count;
+function componentToHex(c: number): string {
+  const hex = Math.round(c * 255).toString(16);
+  return hex.length === 1 ? '0' + hex : hex;
+}
 
-    const nodes: SceneNode[] = [];
-    for (let i = 0; i < numberOfRectangles; i++) {
-      const rect = figma.createRectangle();
-      rect.x = i * 150;
-      rect.fills = [{ type: 'SOLID', color: { r: 1, g: 0.5, b: 0 } }];
-      figma.currentPage.appendChild(rect);
-      nodes.push(rect);
+function rgbToHex({ r, g, b, a }: LocalVariableValue): string {
+  if (a !== undefined && a < 1) {
+    return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${parseFloat(a.toFixed(2))})`;
+  }
+  return '#' + componentToHex(r) + componentToHex(g) + componentToHex(b);
+}
+
+function resolveValue(value: any, variables: any[]): string | number {
+  if (typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
+    const resolvedVar = figma.variables.getVariableById(value.id);
+    if (resolvedVar) {
+      // Resolve alias using the first available mode
+      const firstModeId = Object.keys(resolvedVar.valuesByMode)[0];
+      const modeValue = resolvedVar.valuesByMode[firstModeId];
+      return resolveValue(modeValue, variables);
     }
-    figma.currentPage.selection = nodes;
-    figma.viewport.scrollAndZoomIntoView(nodes);
   }
 
-  // Make sure to close the plugin when you're done. Otherwise the plugin will
-  // keep running, which shows the cancel button at the bottom of the screen.
-  figma.closePlugin();
+  if (typeof value === 'object' && 'r' in value) {
+    return rgbToHex(value as LocalVariableValue);
+  }
+
+  return value;
+}
+
+// --- Main Logic ---
+
+function getVariables() {
+  return figma.variables.getLocalVariables().sort((a: any, b: any) => a.name.localeCompare(b.name));
+}
+
+function processCollections() {
+  const variables = getVariables();
+  const collections = figma.variables.getLocalVariableCollections();
+  return { variables, collections };
+}
+
+// --- Generators ---
+
+function generateThemeTS() {
+  const { variables, collections } = processCollections();
+
+  // 1. Primitive Colors (MantineColorsTuple)
+  const primitiveGroups: Record<string, string[]> = {};
+
+  variables.forEach((v: any) => {
+    if (v.resolvedType === 'COLOR') {
+      const parts = v.name.split('/');
+      if (parts.length === 2 && !isNaN(parseInt(parts[1]))) {
+        const groupName = parts[0];
+        const index = parseInt(parts[1]);
+
+        if (!primitiveGroups[groupName]) {
+          primitiveGroups[groupName] = new Array(10).fill("''");
+        }
+
+        const firstModeId = Object.keys(v.valuesByMode)[0];
+        const value = v.valuesByMode[firstModeId];
+        const hex = resolveValue(value, variables);
+
+        if (index >= 0 && index < 10) {
+          primitiveGroups[groupName][index] = `'${hex}'`;
+        }
+      }
+    }
+  });
+
+  let primitivesOutput = `// --- Primitive Color Palettes ---\n`;
+  Object.keys(primitiveGroups).forEach((group: string) => {
+    primitivesOutput += `const ${group}: MantineColorsTuple = [\n  ${primitiveGroups[group].join(',\n  ')}\n];\n\n`;
+  });
+
+  let themeDef = `// --- Theme Definition ---\nexport const theme = createTheme({\n  primaryColor: 'primary',\n\n  colors: {\n`;
+  Object.keys(primitiveGroups).forEach((group: string) => {
+    themeDef += `    '${group}': ${group},\n`;
+  });
+  themeDef += `  },\n\n`;
+
+  const otherTokens: Record<string, Record<string, string>> = {
+    radius: {},
+    spacing: {},
+    fontSizes: {}
+  };
+
+  variables.forEach((v: any) => {
+    if (v.resolvedType === 'FLOAT') {
+      if (v.name.startsWith('radius/') || v.name.startsWith('Radius/')) {
+        const key = v.name.split('/')[1];
+        const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
+        otherTokens.radius[key] = `'${val}px'`;
+      } else if (v.name.startsWith('spacing/') || v.name.startsWith('Spacing/')) {
+        const key = v.name.split('/')[1];
+        const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
+        otherTokens.spacing[key] = `'${val}px'`;
+      }
+    }
+  });
+
+  ['radius', 'spacing', 'fontSizes'].forEach((cat: string) => {
+    const keys = Object.keys(otherTokens[cat]);
+    if (keys.length > 0) {
+      themeDef += `  ${cat}: {\n`;
+      keys.forEach((k: string) => {
+        themeDef += `    '${k}': ${otherTokens[cat][k]},\n`;
+      });
+      themeDef += `  },\n\n`;
+    }
+  });
+
+  themeDef += `  other: {\n    // Semantic tokens are mapped to CSS variables below\n  },\n  components,\n});\n`;
+
+  const semanticCollection = collections.find((c: any) => (c.modes.length > 0 && c.name.toLowerCase().includes('semantic')) || c.modes.length > 1);
+  const collectionToUse = semanticCollection || collections[0];
+
+  let resolverOutput = `\n// --- Semantic Token Resolver (Light/Dark Mode) ---\n\nexport const resolver: CSSVariablesResolver = (theme) => ({\n  variables: {\n    // Variables available in all color schemes (defaulting to light)\n`;
+
+  const modes = collectionToUse ? collectionToUse.modes : [];
+  const lightMode = modes.find((m: any) => m.name.toLowerCase() === 'light');
+  const darkMode = modes.find((m: any) => m.name.toLowerCase() === 'dark');
+
+  resolverOutput += `    '--background-transparent': 'rgba(255, 255, 255, 0)',\n    '--neutral-black': '#000000',\n    '--neutral-white': '#ffffff',\n  },\n`;
+
+  if (lightMode) {
+    resolverOutput += `  light: {\n`;
+    variables.forEach((v: any) => {
+      if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
+        const val = v.valuesByMode[lightMode.modeId];
+        if (val) {
+          const hex = resolveValue(val, variables);
+          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+          resolverOutput += `    '${cssName}': '${hex}',\n`;
+        }
+      }
+    });
+    resolverOutput += `  },\n`;
+  }
+
+  if (darkMode) {
+    resolverOutput += `  dark: {\n`;
+    variables.forEach((v: any) => {
+      if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
+        const val = v.valuesByMode[darkMode.modeId];
+        if (val) {
+          const hex = resolveValue(val, variables);
+          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+          resolverOutput += `    '${cssName}': '${hex}',\n`;
+        }
+      }
+    });
+    resolverOutput += `  },\n`;
+  }
+
+  resolverOutput += `});\n`;
+
+
+  const fullContent = `'use client';\n\nimport { createTheme, type MantineColorsTuple, type CSSVariablesResolver } from '@mantine/core';\nimport { components } from './theme-components';\n\n` + primitivesOutput + themeDef + resolverOutput;
+
+  return fullContent;
+}
+
+function generateGlobalCSS() {
+  const { variables, collections } = processCollections();
+
+  let css = `:root {\n`;
+
+  css += `  /* --- Primitive Colors --- */\n`;
+  variables.forEach((v: any) => {
+    if (v.resolvedType === 'COLOR') {
+      const parts = v.name.split('/');
+      if (parts.length === 2 && !isNaN(parseInt(parts[1]))) {
+        const firstModeId = Object.keys(v.valuesByMode)[0];
+        const val = v.valuesByMode[firstModeId];
+        const hex = resolveValue(val, variables);
+        const cssName = '--color-' + v.name.replace(/\//g, '-').toLowerCase();
+        css += `  ${cssName}: ${hex};\n`;
+      }
+    }
+  });
+
+  css += `\n  /* --- Spacing & Radius --- */\n`;
+  variables.forEach((v: any) => {
+    if (v.resolvedType === 'FLOAT') {
+      const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+      const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
+      css += `  ${cssName}: ${val}px;\n`;
+    }
+  });
+
+  const collection = collections.find((c: any) => (c.modes.length > 0 && c.name.toLowerCase().includes('semantic')) || c.modes.length > 1);
+  const useCol = collection || collections[0];
+  const modes = useCol ? useCol.modes : [];
+  const lightMode = modes.find((m: any) => m.name.toLowerCase() === 'light') || modes[0];
+
+  css += `\n  /* --- Semantic Tokens (Default/Light) --- */\n`;
+  if (lightMode && useCol) {
+    variables.forEach((v: any) => {
+      if (v.variableCollectionId === useCol.id && v.resolvedType === 'COLOR') {
+        const val = v.valuesByMode[lightMode.modeId];
+        if (val) {
+          const hex = resolveValue(val, variables);
+          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+          css += `  ${cssName}: ${hex};\n`;
+        }
+      }
+    });
+  }
+
+  css += `}\n\n`;
+
+  const darkMode = modes.find((m: any) => m.name.toLowerCase() === 'dark');
+  if (darkMode && useCol) {
+    css += `/* --- Dark Mode Overrides --- */\n[data-theme="dark"] {\n`;
+    variables.forEach((v: any) => {
+      if (v.variableCollectionId === useCol.id && v.resolvedType === 'COLOR') {
+        const val = v.valuesByMode[darkMode.modeId];
+        if (val) {
+          const hex = resolveValue(val, variables);
+          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+          css += `  ${cssName}: ${hex};\n`;
+        }
+      }
+    });
+    css += `}\n`;
+  }
+
+  return css;
+}
+
+figma.ui.onmessage = (msg: { type: string }) => {
+  if (msg.type === 'export-theme') {
+    try {
+      const code = generateThemeTS();
+      figma.ui.postMessage({ type: 'export-result', code });
+    } catch (e) {
+      figma.ui.postMessage({ type: 'error', message: String(e) });
+    }
+  } else if (msg.type === 'export-css') {
+    try {
+      const code = generateGlobalCSS();
+      figma.ui.postMessage({ type: 'export-result', code });
+    } catch (e) {
+      figma.ui.postMessage({ type: 'error', message: String(e) });
+    }
+  }
 };
+
