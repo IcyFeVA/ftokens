@@ -115,66 +115,86 @@ async function generateTokensJSON() {
 }
 
 async function generateThemeTS() {
-  const { variables, collections } = await processCollections();
+  const variables = await figma.variables.getLocalVariablesAsync();
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
+
+  // Find the Primitives collection and Tokens collection
+  const primitivesCollection = collections.find((c: any) =>
+    c.modes.length === 1 && c.name.toLowerCase().includes('primitive')
+  );
+  const tokensCollection = collections.find((c: any) => c.modes.length > 1);
 
   // 1. Primitive Colors (MantineColorsTuple)
   const primitiveGroups: Record<string, string[]> = {};
 
+  if (primitivesCollection) {
+    const primitiveColors = variables.filter((v: any) =>
+      v.variableCollectionId === primitivesCollection.id && v.resolvedType === 'COLOR'
+    );
 
-  for (const v of variables) {
-    if (v.resolvedType === 'COLOR') {
+    for (const v of primitiveColors) {
       const parts = v.name.split('/');
-      if (parts.length === 2 && !isNaN(parseInt(parts[1]))) {
+      if (parts.length === 2) {
+        // Extract the color name and index from patterns like "blue/blue-0" or "gray/gray-5"
         const groupName = parts[0];
-        const index = parseInt(parts[1]);
+        const secondPart = parts[1];
 
-        if (!primitiveGroups[groupName]) {
-          primitiveGroups[groupName] = new Array(10).fill("''");
-        }
+        // Try to extract number from the end (e.g., "blue-0" -> 0, "gray-5" -> 5)
+        const match = secondPart.match(/-(\d+)$/);
+        if (match) {
+          const index = parseInt(match[1]);
 
-        const firstModeId = Object.keys(v.valuesByMode)[0];
-        const value = v.valuesByMode[firstModeId];
-        const hex = await resolveValue(value, variables);
+          if (!primitiveGroups[groupName]) {
+            primitiveGroups[groupName] = new Array(10).fill("''");
+          }
 
-        if (index >= 0 && index < 10) {
-          primitiveGroups[groupName][index] = `'${hex}'`;
+          const firstModeId = Object.keys(v.valuesByMode)[0];
+          const value = v.valuesByMode[firstModeId];
+          const hex = await resolveValue(value, variables);
+
+          if (index >= 0 && index < 10) {
+            primitiveGroups[groupName][index] = `'${hex}'`;
+          }
         }
       }
     }
   }
 
   let primitivesOutput = `// --- Primitive Color Palettes ---\n`;
-  Object.keys(primitiveGroups).forEach((group: string) => {
+  Object.keys(primitiveGroups).sort().forEach((group: string) => {
     primitivesOutput += `const ${group}: MantineColorsTuple = [\n  ${primitiveGroups[group].join(',\n  ')}\n];\n\n`;
   });
 
   let themeDef = `// --- Theme Definition ---\nexport const theme = createTheme({\n  primaryColor: 'primary',\n\n  colors: {\n`;
-  Object.keys(primitiveGroups).forEach((group: string) => {
+  Object.keys(primitiveGroups).sort().forEach((group: string) => {
     themeDef += `    '${group}': ${group},\n`;
   });
   themeDef += `  },\n\n`;
 
+  // 2. Other tokens (radius, spacing, padding, etc.) - ALL FLOAT variables
   const otherTokens: Record<string, Record<string, string>> = {
     radius: {},
     spacing: {},
-    fontSizes: {}
+    padding: {}
   };
 
-  variables.forEach((v: any) => {
-    if (v.resolvedType === 'FLOAT') {
-      if (v.name.startsWith('radius/') || v.name.startsWith('Radius/')) {
-        const key = v.name.split('/')[1];
-        const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
-        otherTokens.radius[key] = `'${val}px'`;
-      } else if (v.name.startsWith('spacing/') || v.name.startsWith('Spacing/')) {
-        const key = v.name.split('/')[1];
-        const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
-        otherTokens.spacing[key] = `'${val}px'`;
-      }
-    }
-  });
+  const numericVars = variables.filter((v: any) => v.resolvedType === 'FLOAT');
+  for (const v of numericVars) {
+    const lowerName = v.name.toLowerCase();
+    const parts = v.name.split('/');
+    const key = parts.length > 1 ? parts[parts.length - 1] : v.name;
+    const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
 
-  ['radius', 'spacing', 'fontSizes'].forEach((cat: string) => {
+    if (lowerName.includes('radius')) {
+      otherTokens.radius[key] = `'${val}px'`;
+    } else if (lowerName.includes('spacing')) {
+      otherTokens.spacing[key] = `'${val}px'`;
+    } else if (lowerName.includes('padding')) {
+      otherTokens.padding[key] = `'${val}px'`;
+    }
+  }
+
+  ['radius', 'spacing', 'padding'].forEach((cat: string) => {
     const keys = Object.keys(otherTokens[cat]);
     if (keys.length > 0) {
       themeDef += `  ${cat}: {\n`;
@@ -187,42 +207,44 @@ async function generateThemeTS() {
 
   themeDef += `  other: {\n    // Semantic tokens are mapped to CSS variables below\n  },\n  components,\n});\n`;
 
-  const semanticCollection = collections.find((c: any) => (c.modes.length > 0 && c.name.toLowerCase().includes('semantic')) || c.modes.length > 1);
-  const collectionToUse = semanticCollection || collections[0];
-
-  let resolverOutput = `\n// --- Semantic Token Resolver (Light/Dark Mode) ---\n\nexport const resolver: CSSVariablesResolver = (theme) => ({\n  variables: {\n    // Variables available in all color schemes (defaulting to light)\n`;
-
-  const modes = collectionToUse ? collectionToUse.modes : [];
+  // 3. Semantic Token Resolver (CSS Variables for light/dark mode)
+  const modes = tokensCollection ? tokensCollection.modes : [];
   const lightMode = modes.find((m: any) => m.name.toLowerCase() === 'light');
   const darkMode = modes.find((m: any) => m.name.toLowerCase() === 'dark');
 
+  let resolverOutput = `\n// --- Semantic Token Resolver (Light/Dark Mode) ---\n\nexport const resolver: CSSVariablesResolver = (theme) => ({\n  variables: {\n`;
+
   resolverOutput += `    '--background-transparent': 'rgba(255, 255, 255, 0)',\n    '--neutral-black': '#000000',\n    '--neutral-white': '#ffffff',\n  },\n`;
 
-  if (lightMode) {
+  if (lightMode && tokensCollection) {
     resolverOutput += `  light: {\n`;
-    for (const v of variables) {
-      if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
-        const val = v.valuesByMode[lightMode.modeId];
-        if (val) {
-          const hex = await resolveValue(val, variables);
-          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
-          resolverOutput += `    '${cssName}': '${hex}',\n`;
-        }
+    const semanticVars = variables.filter((v: any) =>
+      v.variableCollectionId === tokensCollection.id && v.resolvedType === 'COLOR'
+    );
+
+    for (const v of semanticVars) {
+      const val = v.valuesByMode[lightMode.modeId];
+      if (val) {
+        const hex = await resolveValue(val, variables);
+        const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+        resolverOutput += `    '${cssName}': '${hex}',\n`;
       }
     }
     resolverOutput += `  },\n`;
   }
 
-  if (darkMode) {
+  if (darkMode && tokensCollection) {
     resolverOutput += `  dark: {\n`;
-    for (const v of variables) {
-      if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
-        const val = v.valuesByMode[darkMode.modeId];
-        if (val) {
-          const hex = await resolveValue(val, variables);
-          const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
-          resolverOutput += `    '${cssName}': '${hex}',\n`;
-        }
+    const semanticVars = variables.filter((v: any) =>
+      v.variableCollectionId === tokensCollection.id && v.resolvedType === 'COLOR'
+    );
+
+    for (const v of semanticVars) {
+      const val = v.valuesByMode[darkMode.modeId];
+      if (val) {
+        const hex = await resolveValue(val, variables);
+        const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
+        resolverOutput += `    '${cssName}': '${hex}',\n`;
       }
     }
     resolverOutput += `  },\n`;
@@ -230,10 +252,10 @@ async function generateThemeTS() {
 
   resolverOutput += `});\n`;
 
-
   const fullContent = `'use client';\n\nimport { createTheme, type MantineColorsTuple, type CSSVariablesResolver } from '@mantine/core';\nimport { components } from './theme-components';\n\n` + primitivesOutput + themeDef + resolverOutput;
   return fullContent;
 }
+
 
 async function generateGlobalCSS() {
   const variables = await figma.variables.getLocalVariablesAsync();
