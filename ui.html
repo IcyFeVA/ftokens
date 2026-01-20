@@ -97,6 +97,7 @@
   <h2>Token Exporter</h2>
 
   <div class="button-group">
+    <button id="export-json">Export JSON</button>
     <button id="export-theme">Export Theme.ts</button>
     <button id="export-css">Export Global.css</button>
   </div>
@@ -123,6 +124,11 @@
         outputArea.value = message;
         statusLabel.textContent = 'Error occurred.';
       }
+    };
+
+    document.getElementById('export-json').onclick = () => {
+      parent.postMessage({ pluginMessage: { type: 'export-json' } }, '*');
+      statusLabel.textContent = 'Generating...';
     };
 
     document.getElementById('export-theme').onclick = () => {

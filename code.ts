@@ -56,6 +56,64 @@ async function processCollections() {
 
 // --- Generators ---
 
+async function generateTokensJSON() {
+  const variables = await figma.variables.getLocalVariablesAsync();
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
+
+  const tokensJSON: any = {
+    collections: [],
+    variables: []
+  };
+
+  // Process collections
+  for (const collection of collections) {
+    tokensJSON.collections.push({
+      id: collection.id,
+      name: collection.name,
+      modes: collection.modes.map((m: any) => ({
+        modeId: m.modeId,
+        name: m.name
+      }))
+    });
+  }
+
+  // Process ALL variables
+  for (const variable of variables) {
+    const varData: any = {
+      id: variable.id,
+      name: variable.name,
+      resolvedType: variable.resolvedType,
+      collectionId: variable.variableCollectionId,
+      values: {}
+    };
+
+    // Get values for each mode
+    for (const modeId in variable.valuesByMode) {
+      const rawValue = variable.valuesByMode[modeId];
+      let resolvedValue = rawValue;
+
+      // Resolve the value (handle aliases, colors, etc.)
+      if (typeof rawValue === 'object' && rawValue && 'type' in rawValue && rawValue.type === 'VARIABLE_ALIAS') {
+        const aliasedVar = await figma.variables.getVariableByIdAsync(rawValue.id);
+        if (aliasedVar) {
+          resolvedValue = `{alias:${aliasedVar.name}}`;
+        }
+      } else if (typeof rawValue === 'object' && rawValue && 'r' in rawValue) {
+        resolvedValue = rgbToHex(rawValue as LocalVariableValue);
+      }
+
+      varData.values[modeId] = {
+        raw: rawValue,
+        resolved: resolvedValue
+      };
+    }
+
+    tokensJSON.variables.push(varData);
+  }
+
+  return JSON.stringify(tokensJSON, null, 2);
+}
+
 async function generateThemeTS() {
   const { variables, collections } = await processCollections();
 
@@ -247,7 +305,14 @@ async function generateGlobalCSS() {
 }
 
 figma.ui.onmessage = async (msg: { type: string }) => {
-  if (msg.type === 'export-theme') {
+  if (msg.type === 'export-json') {
+    try {
+      const code = await generateTokensJSON();
+      figma.ui.postMessage({ type: 'export-result', code });
+    } catch (e) {
+      figma.ui.postMessage({ type: 'error', message: String(e) });
+    }
+  } else if (msg.type === 'export-theme') {
     try {
       const code = await generateThemeTS();
       figma.ui.postMessage({ type: 'export-result', code });
