@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html>
+
 <head>
   <title>Token Exporter</title>
   <style>
@@ -13,17 +14,20 @@
       height: 100vh;
       box-sizing: border-box;
     }
+
     h2 {
       margin-top: 0;
       font-size: 16px;
       font-weight: 600;
       margin-bottom: 16px;
     }
+
     .button-group {
       display: flex;
       gap: 8px;
       margin-bottom: 16px;
     }
+
     button {
       background-color: #18A0FB;
       color: white;
@@ -35,17 +39,21 @@
       font-size: 12px;
       flex: 1;
     }
+
     button:hover {
       background-color: #0D8CE0;
     }
+
     button.secondary {
       background-color: white;
       border: 1px solid #E5E5E5;
       color: #333;
     }
+
     button.secondary:hover {
       background-color: #F5F5F5;
     }
+
     #output-container {
       flex: 1;
       display: flex;
@@ -55,6 +63,7 @@
       border-radius: 4px;
       overflow: hidden;
     }
+
     textarea {
       flex: 1;
       border: none;
@@ -66,6 +75,7 @@
       color: #444;
       line-height: 1.5;
     }
+
     #actions {
       display: flex;
       justify-content: flex-end;
@@ -73,6 +83,7 @@
       background: #fafafa;
       border-top: 1px solid #E5E5E5;
     }
+
     #status {
       font-size: 11px;
       color: #666;
@@ -81,9 +92,10 @@
     }
   </style>
 </head>
+
 <body>
   <h2>Token Exporter</h2>
-  
+
   <div class="button-group">
     <button id="export-theme">Export Theme.ts</button>
     <button id="export-css">Export Global.css</button>
@@ -133,4 +145,5 @@
     };
   </script>
 </body>
+
 </html>

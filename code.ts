@@ -23,14 +23,14 @@ function rgbToHex({ r, g, b, a }: LocalVariableValue): string {
   return '#' + componentToHex(r) + componentToHex(g) + componentToHex(b);
 }
 
-function resolveValue(value: any, variables: any[]): string | number {
+async function resolveValue(value: any, variables: any[]): Promise<string | number> {
   if (typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
-    const resolvedVar = figma.variables.getVariableById(value.id);
+    const resolvedVar = await figma.variables.getVariableByIdAsync(value.id);
     if (resolvedVar) {
       // Resolve alias using the first available mode
       const firstModeId = Object.keys(resolvedVar.valuesByMode)[0];
       const modeValue = resolvedVar.valuesByMode[firstModeId];
-      return resolveValue(modeValue, variables);
+      return await resolveValue(modeValue, variables);
     }
   }
 
@@ -43,25 +43,27 @@ function resolveValue(value: any, variables: any[]): string | number {
 
 // --- Main Logic ---
 
-function getVariables() {
-  return figma.variables.getLocalVariables().sort((a: any, b: any) => a.name.localeCompare(b.name));
+async function getVariables() {
+  const vars = await figma.variables.getLocalVariablesAsync();
+  return vars.sort((a: any, b: any) => a.name.localeCompare(b.name));
 }
 
-function processCollections() {
-  const variables = getVariables();
-  const collections = figma.variables.getLocalVariableCollections();
+async function processCollections() {
+  const variables = await getVariables();
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
   return { variables, collections };
 }
 
 // --- Generators ---
 
-function generateThemeTS() {
-  const { variables, collections } = processCollections();
+async function generateThemeTS() {
+  const { variables, collections } = await processCollections();
 
   // 1. Primitive Colors (MantineColorsTuple)
   const primitiveGroups: Record<string, string[]> = {};
 
-  variables.forEach((v: any) => {
+
+  for (const v of variables) {
     if (v.resolvedType === 'COLOR') {
       const parts = v.name.split('/');
       if (parts.length === 2 && !isNaN(parseInt(parts[1]))) {
@@ -74,14 +76,14 @@ function generateThemeTS() {
 
         const firstModeId = Object.keys(v.valuesByMode)[0];
         const value = v.valuesByMode[firstModeId];
-        const hex = resolveValue(value, variables);
+        const hex = await resolveValue(value, variables);
 
         if (index >= 0 && index < 10) {
           primitiveGroups[groupName][index] = `'${hex}'`;
         }
       }
     }
-  });
+  }
 
   let primitivesOutput = `// --- Primitive Color Palettes ---\n`;
   Object.keys(primitiveGroups).forEach((group: string) => {
@@ -140,31 +142,31 @@ function generateThemeTS() {
 
   if (lightMode) {
     resolverOutput += `  light: {\n`;
-    variables.forEach((v: any) => {
+    for (const v of variables) {
       if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
         const val = v.valuesByMode[lightMode.modeId];
         if (val) {
-          const hex = resolveValue(val, variables);
+          const hex = await resolveValue(val, variables);
           const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
           resolverOutput += `    '${cssName}': '${hex}',\n`;
         }
       }
-    });
+    }
     resolverOutput += `  },\n`;
   }
 
   if (darkMode) {
     resolverOutput += `  dark: {\n`;
-    variables.forEach((v: any) => {
+    for (const v of variables) {
       if (v.variableCollectionId === collectionToUse.id && v.resolvedType === 'COLOR') {
         const val = v.valuesByMode[darkMode.modeId];
         if (val) {
-          const hex = resolveValue(val, variables);
+          const hex = await resolveValue(val, variables);
           const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
           resolverOutput += `    '${cssName}': '${hex}',\n`;
         }
       }
-    });
+    }
     resolverOutput += `  },\n`;
   }
 
@@ -176,33 +178,33 @@ function generateThemeTS() {
   return fullContent;
 }
 
-function generateGlobalCSS() {
-  const { variables, collections } = processCollections();
+async function generateGlobalCSS() {
+  const { variables, collections } = await processCollections();
 
   let css = `:root {\n`;
 
   css += `  /* --- Primitive Colors --- */\n`;
-  variables.forEach((v: any) => {
+  for (const v of variables) {
     if (v.resolvedType === 'COLOR') {
       const parts = v.name.split('/');
       if (parts.length === 2 && !isNaN(parseInt(parts[1]))) {
         const firstModeId = Object.keys(v.valuesByMode)[0];
         const val = v.valuesByMode[firstModeId];
-        const hex = resolveValue(val, variables);
+        const hex = await resolveValue(val, variables);
         const cssName = '--color-' + v.name.replace(/\//g, '-').toLowerCase();
         css += `  ${cssName}: ${hex};\n`;
       }
     }
-  });
+  }
 
   css += `\n  /* --- Spacing & Radius --- */\n`;
-  variables.forEach((v: any) => {
+  for (const v of variables) {
     if (v.resolvedType === 'FLOAT') {
       const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
       const val = v.valuesByMode[Object.keys(v.valuesByMode)[0]];
       css += `  ${cssName}: ${val}px;\n`;
     }
-  });
+  }
 
   const collection = collections.find((c: any) => (c.modes.length > 0 && c.name.toLowerCase().includes('semantic')) || c.modes.length > 1);
   const useCol = collection || collections[0];
@@ -211,16 +213,16 @@ function generateGlobalCSS() {
 
   css += `\n  /* --- Semantic Tokens (Default/Light) --- */\n`;
   if (lightMode && useCol) {
-    variables.forEach((v: any) => {
+    for (const v of variables) {
       if (v.variableCollectionId === useCol.id && v.resolvedType === 'COLOR') {
         const val = v.valuesByMode[lightMode.modeId];
         if (val) {
-          const hex = resolveValue(val, variables);
+          const hex = await resolveValue(val, variables);
           const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
           css += `  ${cssName}: ${hex};\n`;
         }
       }
-    });
+    }
   }
 
   css += `}\n\n`;
@@ -228,37 +230,36 @@ function generateGlobalCSS() {
   const darkMode = modes.find((m: any) => m.name.toLowerCase() === 'dark');
   if (darkMode && useCol) {
     css += `/* --- Dark Mode Overrides --- */\n[data-theme="dark"] {\n`;
-    variables.forEach((v: any) => {
+    for (const v of variables) {
       if (v.variableCollectionId === useCol.id && v.resolvedType === 'COLOR') {
         const val = v.valuesByMode[darkMode.modeId];
         if (val) {
-          const hex = resolveValue(val, variables);
+          const hex = await resolveValue(val, variables);
           const cssName = '--' + v.name.replace(/\//g, '-').toLowerCase();
           css += `  ${cssName}: ${hex};\n`;
         }
       }
-    });
+    }
     css += `}\n`;
   }
 
   return css;
 }
 
-figma.ui.onmessage = (msg: { type: string }) => {
+figma.ui.onmessage = async (msg: { type: string }) => {
   if (msg.type === 'export-theme') {
     try {
-      const code = generateThemeTS();
+      const code = await generateThemeTS();
       figma.ui.postMessage({ type: 'export-result', code });
     } catch (e) {
       figma.ui.postMessage({ type: 'error', message: String(e) });
     }
   } else if (msg.type === 'export-css') {
     try {
-      const code = generateGlobalCSS();
+      const code = await generateGlobalCSS();
       figma.ui.postMessage({ type: 'export-result', code });
     } catch (e) {
       figma.ui.postMessage({ type: 'error', message: String(e) });
     }
   }
 };
-
